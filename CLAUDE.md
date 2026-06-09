@@ -4,6 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **IMPORTANT:** Follow documentation rules in [CONTRIBUTING.md](CONTRIBUTING.md) - especially the file creation and naming conventions.
 
+**Status:** Active
+**Last Updated:** 2026-06-09
+
 ## Project Overview
 
 `notebooklm-py` is an unofficial Python client for Google NotebookLM that uses undocumented RPC APIs. The library enables programmatic automation of NotebookLM features including notebook management, source integration, AI querying, and studio artifact generation (podcasts, videos, quizzes, etc.).
@@ -49,6 +52,9 @@ ruff format src/ tests/
 
 # Check for linting issues
 ruff check src/ tests/
+
+# Auto-fix linting issues
+ruff check --fix src/ tests/
 
 # Type checking with mypy
 mypy src/notebooklm --ignore-missing-imports
@@ -105,7 +111,7 @@ RPC Layer (rpc/)
 | `_core.py` | HTTP and RPC infrastructure |
 | `_notebooks.py` | `client.notebooks` API |
 | `_sources.py` | `client.sources` API |
-| `_artifacts.py` | `client.artifacts` API |
+| `_artifacts.py` | `client.artifacts` API (largest module, 2,300+ lines) |
 | `_chat.py` | `client.chat` API |
 | `_research.py` | `client.research` API |
 | `_notes.py` | `client.notes` API |
@@ -117,15 +123,16 @@ RPC Layer (rpc/)
 | `exceptions.py` | Full exception hierarchy (public API) |
 | `paths.py` | Config path resolution (`NOTEBOOKLM_HOME`) |
 | `auth.py` | Authentication — cookies, CSRF, regional domains |
-| `types.py` | Public-facing dataclasses and enums |
+| `types.py` | Public-facing dataclasses and enums (1,200+ lines) |
 | `rpc/types.py` | RPC method IDs (source of truth — obfuscated) |
-| `cli/` | CLI command modules |
+| `cli/` | CLI command modules (20 files) |
+| `scripts/` | Diagnostic and maintenance scripts |
 
 ### Repository Structure
 
 ```
 src/notebooklm/
-├── __init__.py          # Public exports
+├── __init__.py          # Public exports (client, exceptions, types)
 ├── __main__.py          # python -m notebooklm entrypoint
 ├── notebooklm_cli.py    # CLI entry point (main())
 ├── client.py            # NotebookLMClient
@@ -171,6 +178,10 @@ src/notebooklm/
     ├── skill.py         # agent skill install/show
     ├── agent.py         # agent commands
     └── agent_templates.py # Agent template management
+
+scripts/
+├── check_rpc_health.py  # RPC endpoint monitoring
+└── diagnose_get_notebook.py  # Notebook diagnostic tool
 ```
 
 ## API Patterns
@@ -201,7 +212,7 @@ All exceptions inherit from `NotebookLMError`. Full hierarchy:
 - `ValidationError` — Invalid arguments/config
 - `ConfigurationError` — Missing/invalid configuration
 - `NetworkError` — HTTP-level failures
-- `RPCTimeoutError` — Request timeout
+  - `RPCTimeoutError` — Request timeout (subclass of NetworkError)
 - `RPCError` → `DecodingError`, `UnknownRPCMethodError`, `AuthError`, `RateLimitError`, `ServerError`, `ClientError`
 - `NotebookError` → `NotebookNotFoundError`
 - `SourceError` → `SourceAddError`, `SourceProcessingError`, `SourceTimeoutError`, `SourceNotFoundError`
@@ -229,22 +240,61 @@ except NotebookLMError as e:
 | `NOTEBOOKLM_AUTH_JSON` | Auth tokens as JSON string (CI/CD use) |
 | `NOTEBOOKLM_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING` (default), `ERROR` |
 | `NOTEBOOKLM_DEBUG_RPC` | Set to `1` for RPC-level debug logging (legacy alias for DEBUG) |
+| `NOTEBOOKLM_VCR_RECORD` | Set to `1` to record new VCR cassettes for integration tests |
 
 ## Testing Strategy
 
 - **Unit tests** (`tests/unit/`): Test encoding/decoding, no network
-- **Integration tests** (`tests/integration/`): Mock HTTP via VCR.py cassettes
+- **Integration tests** (`tests/integration/`): Mock HTTP via VCR.py cassettes (`tests/cassettes/`, 70+ YAML files)
 - **CLI integration tests** (`tests/integration/cli_vcr/`): VCR-recorded CLI tests
 - **E2E tests** (`tests/e2e/`): Real API, require auth, marked `@pytest.mark.e2e`
 
-**Coverage**: 90% minimum enforced. **Timeout**: 60s per test (global default).
+**Coverage**: 90% minimum enforced locally; CI runs with 70% threshold across the OS/Python matrix. **Timeout**: 60s per test (global default).
+
+### Test Markers
+
+| Marker | Purpose |
+|--------|---------|
+| `@pytest.mark.e2e` | End-to-end tests requiring real auth — excluded by default |
+| `@pytest.mark.vcr` | VCR-backed tests using cassette replay |
+| `@pytest.mark.readonly` | Tests that make no mutations |
+| `@pytest.mark.variants` | Parametrized variant tests |
+
+### Recording VCR Cassettes
+
+To record new cassettes for integration tests (requires real auth):
+```bash
+NOTEBOOKLM_VCR_RECORD=1 pytest tests/integration/
+```
 
 ### E2E Test Status
 
 - ✅ Notebook operations (list, create, rename, delete)
 - ✅ Source operations (add URL/text/YouTube, rename)
 - ✅ Download operations (audio, video, infographic, slides)
+- ✅ File upload operations
+- ✅ Settings (output language)
+- ✅ Sharing (public/private, permissions)
+- ✅ Research (fast, deep, import)
+- ✅ Notes and mind maps
 - ⚠️ Artifact generation may fail due to rate limiting
+
+## CI/CD Pipelines
+
+Workflows in `.github/workflows/`:
+
+| Workflow | Trigger | Purpose |
+|----------|---------|---------|
+| `test.yml` | Push/PR | Quality (ruff, mypy) + Test matrix (3 OS × 5 Python versions) |
+| `publish.yml` | Release tag | Publish to PyPI |
+| `testpypi-publish.yml` | Manual | Test PyPI uploads |
+| `verify-package.yml` | Release | Package integrity checks |
+| `verify-artifacts.yml` | Release | Artifact verification |
+| `nightly.yml` | Scheduled | Full test suite and RPC health check |
+| `rpc-health.yml` | Scheduled | Monitor RPC endpoint availability |
+| `codeql.yml` | Push/PR | Security scanning |
+
+The `test.yml` quality job runs on `ubuntu-latest` with Python 3.12 and must pass before the matrix jobs run.
 
 ## Common Pitfalls
 
@@ -254,6 +304,7 @@ except NotebookLMError as e:
 4. **CSRF tokens expire**: Use `client.refresh_auth()` or re-run `notebooklm login`
 5. **Rate limiting**: Add delays between bulk operations
 6. **Auth in CI/CD**: Use `NOTEBOOKLM_AUTH_JSON` env var instead of storage file
+7. **Note field preservation**: When updating a note with only one field, pass existing values for the other field to avoid accidental erasure
 
 ## Agent Integration
 
